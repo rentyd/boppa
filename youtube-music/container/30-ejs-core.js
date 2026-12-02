@@ -256,16 +256,64 @@ var jsc = (function (meriyah, astring) {
       }
       throw 'unexpected structure';
     })();
+    const prototypeHelpers = findPrototypeHelpers(block.body);
     block.body = block.body.filter((node) => {
       if (node.type === 'ExpressionStatement') {
-        if (node.expression.type === 'AssignmentExpression') {
-          return true;
+        if (node.expression.type === 'CallExpression') {
+          const call = node.expression;
+          return prototypeHelpers.some((identifier) =>
+            matchesStructure(call.callee, identifier),
+          );
         }
-        return node.expression.type === 'Literal';
+        return (
+          node.expression.type === 'AssignmentExpression' ||
+          node.expression.type === 'Literal'
+        );
       }
       return true;
     });
     return block.body;
+  }
+  function findPrototypeHelpers(body) {
+    const result = [];
+    for (const node of body) {
+      if (
+        node.type !== 'ExpressionStatement' ||
+        node.expression.type !== 'AssignmentExpression' ||
+        node.expression.right.type !== 'FunctionExpression'
+      ) {
+        continue;
+      }
+      const func = node.expression.right;
+      const lines = (func.body && func.body.body) || [];
+      for (const line of lines) {
+        if (
+          line.type === 'ExpressionStatement' &&
+          line.expression.type === 'AssignmentExpression' &&
+          line.expression.left.type === 'MemberExpression' &&
+          line.expression.left.property.type === 'Identifier' &&
+          line.expression.left.property.name === 'prototype'
+        ) {
+          result.push(makePrototypeHelpersIdentifier(node.expression.left));
+          break;
+        }
+      }
+    }
+    return result;
+  }
+  function makePrototypeHelpersIdentifier(member) {
+    if (member.type === 'MemberExpression') {
+      const object = makePrototypeHelpersIdentifier(member.object);
+      const property = makePrototypeHelpersIdentifier(member.property);
+      if (!object || !property) {
+        return null;
+      }
+      return { type: member.type, object: object, property: property };
+    }
+    if (member.type === 'Identifier') {
+      return { type: member.type, name: member.name };
+    }
+    return null;
   }
   function getSolutions(statements) {
     const found = { n: [], sig: [] };
