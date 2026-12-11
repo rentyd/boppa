@@ -1847,7 +1847,8 @@ async function attemptPathsWhileOffline(track, videoId, context, signal, paths, 
 
 /// Try `paths` in order. Returns `{ descriptor }` on the first success, else
 /// `{ failures, loginRequired }` where `loginRequired` means InnerTube refused
-/// with LOGIN_REQUIRED and no backend issued streams. One InnerTube response per backend is shared
+/// with LOGIN_REQUIRED and no backend issued streams, or every path was refused
+/// or denied its streams (401/403/410). One InnerTube response per backend is shared
 /// by its codecs; one MWEB token is shared likewise. A backend gets one
 /// same-path repair on an authentication/signing failure before fallback moves on.
 async function attemptPaths(track, videoId, context, signal, requestedPaths, signedIn) {
@@ -1863,6 +1864,7 @@ async function attemptPaths(track, videoId, context, signal, requestedPaths, sig
   const failures = [];
   const repairedBackends = new Set();
   let loginRequiredFailures = 0;
+  let authFailures = 0;
   let playabilityRefusalFailures = 0;
   let streamsIssued = false;
   for (let pathIndex = 0; pathIndex < paths.length; pathIndex++) {
@@ -1922,6 +1924,7 @@ async function attemptPaths(track, videoId, context, signal, requestedPaths, sig
       }
       failures.push(path + ': ' + message);
       if (isLoginRequired(e)) loginRequiredFailures++;
+      else if (isAuthFailure(message)) authFailures++;
       if (isPlayabilityRefusal(e)) playabilityRefusalFailures++;
       const nextPath = paths[pathIndex + 1];
       warn('playback path', path, 'failed:', message,
@@ -1929,14 +1932,18 @@ async function attemptPaths(track, videoId, context, signal, requestedPaths, sig
     }
   }
   // Sign-in is the answer when InnerTube refused the account and no backend
-  // handed out streams. A GVS 403 means streams were issued, so the content is
-  // not gated and signing in would not help. A dead worker or a transport
-  // error on another path says nothing about the content, and must not hide
-  // the refusal (all (12).log: MWEB worker killed in the background masked an
-  // age gate for two hours).
+  // handed out streams. A dead worker or a transport error on another path
+  // says nothing about the content, and must not hide the refusal (all
+  // (12).log: MWEB worker killed in the background masked an age gate for two
+  // hours). It is also the answer when every path was refused or had its
+  // issued streams denied: anonymous GVS 403s alongside a "confirm you're not
+  // a bot" LOGIN_REQUIRED were the whole failure on device, and a session is
+  // what both ask for.
+  const everyPathDenied = failures.length > 0
+    && loginRequiredFailures + authFailures === failures.length;
   return {
     failures: failures,
-    loginRequired: loginRequiredFailures > 0 && !streamsIssued,
+    loginRequired: (loginRequiredFailures > 0 && !streamsIssued) || everyPathDenied,
     playabilityRefused: failures.length > 0
       && playabilityRefusalFailures === failures.length
       && !streamsIssued
@@ -2024,9 +2031,10 @@ boppa.playback.register(credentialedPlayback(PRIMARY_CREDENTIAL_KEYS, {
       }
     }
 
-    // InnerTube refused with LOGIN_REQUIRED (age gate, private, members-only)
-    // and nothing issued streams: only a session can change that. Never on a
-    // 403, which signing in would not fix.
+    // InnerTube refused with LOGIN_REQUIRED (age gate, private, members-only,
+    // bot check), or every path was refused or denied its streams: only a
+    // session can change that. Offered only while anonymous, so a signed-in
+    // 403 fails as before.
     //
     // Host contract: presenting a popup stops playback, which cancels this
     // resolve (by design: the popup is a modal hand-off, not a wait). The user
