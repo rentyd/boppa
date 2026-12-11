@@ -2053,7 +2053,7 @@ boppa.playback.register(credentialedPlayback(PRIMARY_CREDENTIAL_KEYS, {
         outcome = await attemptPathsWhileOffline(activeTrack, videoId, context, signal, paths, true);
         if (outcome.descriptor) return outcome.descriptor;
       } else {
-        throw new Error('non-retryable: Sign in to play this track');
+        throw new Error('non-retryable: Sign in to Play');
       }
     }
 
