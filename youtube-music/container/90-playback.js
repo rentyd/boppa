@@ -1409,6 +1409,10 @@ function isAuthFailure(message) {
   return /failed with (401|403|410)\b/.test(String(message));
 }
 
+function isClientError(message) {
+  return /failed with 4\d\d\b/.test(String(message));
+}
+
 /// Stop a worker whose page stopped answering. The web worker is started again
 /// on its next use, and only rejoins the credential refresh once it answers.
 function abandonWorker(workerName, reason) {
@@ -1847,8 +1851,8 @@ async function attemptPathsWhileOffline(track, videoId, context, signal, paths, 
 
 /// Try `paths` in order. Returns `{ descriptor }` on the first success, else
 /// `{ failures, loginRequired }` where `loginRequired` means InnerTube refused
-/// with LOGIN_REQUIRED and no backend issued streams, or every path was refused
-/// or denied its streams (401/403/410). One InnerTube response per backend is shared
+/// with LOGIN_REQUIRED and no backend issued streams, or any path failed with a
+/// 4xx. One InnerTube response per backend is shared
 /// by its codecs; one MWEB token is shared likewise. A backend gets one
 /// same-path repair on an authentication/signing failure before fallback moves on.
 async function attemptPaths(track, videoId, context, signal, requestedPaths, signedIn) {
@@ -1864,7 +1868,7 @@ async function attemptPaths(track, videoId, context, signal, requestedPaths, sig
   const failures = [];
   const repairedBackends = new Set();
   let loginRequiredFailures = 0;
-  let authFailures = 0;
+  let clientErrorFailures = 0;
   let playabilityRefusalFailures = 0;
   let streamsIssued = false;
   for (let pathIndex = 0; pathIndex < paths.length; pathIndex++) {
@@ -1924,7 +1928,7 @@ async function attemptPaths(track, videoId, context, signal, requestedPaths, sig
       }
       failures.push(path + ': ' + message);
       if (isLoginRequired(e)) loginRequiredFailures++;
-      else if (isAuthFailure(message)) authFailures++;
+      if (isClientError(message)) clientErrorFailures++;
       if (isPlayabilityRefusal(e)) playabilityRefusalFailures++;
       const nextPath = paths[pathIndex + 1];
       warn('playback path', path, 'failed:', message,
@@ -1935,15 +1939,12 @@ async function attemptPaths(track, videoId, context, signal, requestedPaths, sig
   // handed out streams. A dead worker or a transport error on another path
   // says nothing about the content, and must not hide the refusal (all
   // (12).log: MWEB worker killed in the background masked an age gate for two
-  // hours). It is also the answer when every path was refused or had its
-  // issued streams denied: anonymous GVS 403s alongside a "confirm you're not
-  // a bot" LOGIN_REQUIRED were the whole failure on device, and a session is
-  // what both ask for.
-  const everyPathDenied = failures.length > 0
-    && loginRequiredFailures + authFailures === failures.length;
+  // hours). Any 4xx on any path is also the answer: on device, anonymous GVS
+  // 403s came with LOGIN_REQUIRED or UNPLAYABLE from visionos, and a track that
+  // only fails that way should ask for a session rather than fail outright.
   return {
     failures: failures,
-    loginRequired: (loginRequiredFailures > 0 && !streamsIssued) || everyPathDenied,
+    loginRequired: (loginRequiredFailures > 0 && !streamsIssued) || clientErrorFailures > 0,
     playabilityRefused: failures.length > 0
       && playabilityRefusalFailures === failures.length
       && !streamsIssued
@@ -2032,9 +2033,8 @@ boppa.playback.register(credentialedPlayback(PRIMARY_CREDENTIAL_KEYS, {
     }
 
     // InnerTube refused with LOGIN_REQUIRED (age gate, private, members-only,
-    // bot check), or every path was refused or denied its streams: only a
-    // session can change that. Offered only while anonymous, so a signed-in
-    // 403 fails as before.
+    // bot check), or a path failed with a 4xx: only a session can change that.
+    // Offered only while anonymous, so a signed-in 4xx fails as before.
     //
     // Host contract: presenting a popup stops playback, which cancels this
     // resolve (by design: the popup is a modal hand-off, not a wait). The user

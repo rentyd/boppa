@@ -2,7 +2,7 @@
   "$schema": "../schema/manifest.v1.schema.json",
   "id": "music.youtube.com",
   "fqdn": "music.youtube.com",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "name": "YouTube Music",
   "mediaKind": "music",
   "author": "/u/rentyd",
