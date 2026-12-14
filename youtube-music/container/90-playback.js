@@ -1370,6 +1370,16 @@ function fatal(message) {
   return error;
 }
 
+/// A fatal error from a pull ends playback and its message becomes the alert
+/// text, so it is swapped for a short one and the detail goes to the log.
+/// Resolve-time callers of the same fetches still see the detail, which the
+/// sign-in rule reads.
+function streamFailure(error) {
+  if (!error || !error.fatal) return error;
+  warn('stream interrupted:', error.message);
+  return fatal('Stream Interrupted');
+}
+
 function log() {
   console.log('[' + PLAYBACK.logTag + '] ' + Array.prototype.slice.call(arguments).join(' '));
 }
@@ -1810,7 +1820,10 @@ async function requestSignIn(track, videoId) {
   if (!loginPopupInFlight) {
     warn('resolve: InnerTube requires sign-in for', videoId, '- opening login popup');
     loginPopupInFlight = boppa.popup(PLAYBACK.loginPopup)
-      .then(function() { return detectSessionAfterLogin(); })
+      .then(function() { return detectSessionAfterLogin(); }, function(e) {
+        warn('requestSignIn: popup not shown:', (e && e.message) || e);
+        return ANONYMOUS_SESSION;
+      })
       .finally(function() { loginPopupInFlight = null; });
   } else {
     log('requestSignIn: login popup already open, waiting for it');
@@ -1988,7 +2001,7 @@ boppa.playback.register(credentialedPlayback(PRIMARY_CREDENTIAL_KEYS, {
     const context = storedCredentials();
     let activeTrack = track;
     let videoId = videoIdFrom(activeTrack);
-    if (!videoId) throw new Error('This track has no video id');
+    if (!videoId) throw new Error('Missing Video ID');
 
     let session = await detectSessionForResolve(activeTrack);
     signal?.throwIfAborted();
@@ -2041,7 +2054,6 @@ boppa.playback.register(credentialedPlayback(PRIMARY_CREDENTIAL_KEYS, {
     // signs in and taps the track again; that next resolve sees the cookies and
     // takes the signed-in order. The retry below only runs on a host that keeps
     // the resolve alive across the popup.
-    let signInOffered = false;
     if (outcome.loginRequired && !session.signedIn && PLAYBACK.loginPopup && HAS_WEB_PATH) {
       // Without a cookie jar the initial detection may have skipped or timed
       // out; the worker is warm now, so ask it before showing a popup to a
@@ -2051,7 +2063,6 @@ boppa.playback.register(credentialedPlayback(PRIMARY_CREDENTIAL_KEYS, {
         signal?.throwIfAborted();
       }
       if (!session.signedIn) {
-        signInOffered = true;
         session = await requestSignIn(activeTrack, videoId);
         signal?.throwIfAborted();
       }
@@ -2066,11 +2077,14 @@ boppa.playback.register(credentialedPlayback(PRIMARY_CREDENTIAL_KEYS, {
     }
 
     await clearCachedStream(activeTrack);
-    // A LOGIN_REQUIRED that a session cannot fix (already signed in, or the
-    // popup was just offered) will not change on the engine's automatic retry.
-    // Without a popup (visionOS-only configs) it stays retryable, as before.
-    const prefix = outcome.loginRequired && (session.signedIn || signInOffered) ? 'non-retryable: ' : '';
-    throw new Error(prefix + 'No playback path succeeded (' + outcome.failures.join(' | ') + ')');
+    // The message is the alert text, so the per-path detail only goes to the
+    // log. A failure a session could fix but no popup can be shown for
+    // (visionOS-only configs) stays retryable, as before. One a session did
+    // not fix will not change on the engine's automatic retry.
+    warn('resolve: no playback path succeeded:', outcome.failures.join(' | '));
+    if (outcome.loginRequired && !session.signedIn) throw new Error('Sign in to Play');
+    if (outcome.loginRequired) throw new Error('non-retryable: Not Playable on This Account');
+    throw new Error('Not Currently Playable');
   },
 
   // ---- Pull-based streaming: the proxy is a dumb pipe. It opens a stream at an
@@ -2117,7 +2131,7 @@ boppa.playback.register(credentialedPlayback(PRIMARY_CREDENTIAL_KEYS, {
       if (!stream.pendingError) return;
       const error = stream.pendingError;
       stream.pendingError = null;
-      throw error;
+      throw streamFailure(error);
     };
     throwPendingError();                 // a fetch that failed since the last pull
     const needed = Math.min(maxBytes, contentLength - stream.cursor);
@@ -2147,7 +2161,7 @@ boppa.playback.register(credentialedPlayback(PRIMARY_CREDENTIAL_KEYS, {
     if (!out.length) {
       // Should never happen: ensureCached just guaranteed these bytes. Fail loudly
       // rather than returning empty forever (which would hang the caller).
-      throw fatal('pull: no bytes cached at ' + start + ' (wanted ' + (end - start + 1) + ')');
+      throw streamFailure(fatal('pull: no bytes cached at ' + start + ' (wanted ' + (end - start + 1) + ')'));
     }
     stream.cursor = start + out.length;
 
