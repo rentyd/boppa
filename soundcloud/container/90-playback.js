@@ -400,7 +400,9 @@ async function discoverFreshStream(track, clientId, cookies, signal) {
 
   const encryptedOnly = hasEncryptedStreams(rawTranscodings);
   if (encryptedOnly) {
-    throw new Error('non-retryable: This track has only FairPlay-protected SoundCloud streams and cannot be played in Boppa');
+    const error = new Error('non-retryable: This track has only FairPlay-protected SoundCloud streams and cannot be played in Boppa');
+    error.encryptedOnly = true;
+    throw error;
   }
   throw new Error('non-retryable: SoundCloud returned no working compatible AAC or MP3 transcoding');
 }
@@ -866,6 +868,32 @@ async function fetchCredentials() {
   }
 }
 
+// ---- Alert messages ----
+
+/// A resolve error's message becomes the alert text, so it is swapped for a
+/// short one and the detail goes to the log. The flags the host and the
+/// credential retry read (fatal, credentials, the non-retryable prefix) carry
+/// over, so retries behave as before.
+function resolveFailure(error, signal) {
+  if (signal?.aborted || !error || error.code === 'unavailable') return error;
+  const message = String(error.message || error);
+  warn('resolve failed:', message);
+  const prefix = /^non-retryable:/.test(message) ? 'non-retryable: ' : '';
+  const replacement = new Error(prefix +
+    (error.encryptedOnly ? 'Not Playable in Boppa' : 'Not Currently Playable'));
+  if (error.fatal) replacement.fatal = true;
+  if (error.credentials) replacement.credentials = true;
+  return replacement;
+}
+
+/// A fatal error from a pull ends playback and its message becomes the alert
+/// text, so it is swapped for a short one and the detail goes to the log.
+function streamFailure(error) {
+  if (!error || !error.fatal) return error;
+  warn('stream interrupted:', error.message);
+  return fatal('Stream Interrupted');
+}
+
 const streams = {};
 let nextStreamId = 1;
 
@@ -878,6 +906,7 @@ boppa.playback.register(credentialedPlayback(['SOUNDCLOUD_CLIENT_ID'], {
 
   resolve: async function(track, options) {
     const signal = options?.signal;
+    try {
     return await withNetworkRetry(signal, 'resolve', async function() {
     const metadata = track.metadata || {};
     const clientId = boppa.store.get('SOUNDCLOUD_CLIENT_ID') || metadata.soundcloudClientId;
@@ -950,6 +979,9 @@ boppa.playback.register(credentialedPlayback(['SOUNDCLOUD_CLIENT_ID'], {
       handle: handle
     };
     }, RESOLVE_NETWORK_RETRY_BUDGET_MS);
+    } catch (e) {
+      throw resolveFailure(e, signal);
+    }
   },
 
   openStream: function(handle, request) {
@@ -980,7 +1012,7 @@ boppa.playback.register(credentialedPlayback(['SOUNDCLOUD_CLIENT_ID'], {
       if (!stream.pendingError) return;
       const error = stream.pendingError;
       stream.pendingError = null;
-      throw error;
+      throw streamFailure(error);
     };
     throwPendingError();
     const wanted = Math.min(maxBytes, handle.contentLength - stream.cursor);
@@ -1006,7 +1038,7 @@ boppa.playback.register(credentialedPlayback(['SOUNDCLOUD_CLIENT_ID'], {
     const end = Math.min(start + maxBytes - 1, handle.contentLength - 1);
     const out = readCached(handle, start, end);
     if (!out.length) {
-      throw fatal('pull: no bytes cached at ' + start + ' (wanted ' + (end - start + 1) + ')');
+      throw streamFailure(fatal('pull: no bytes cached at ' + start + ' (wanted ' + (end - start + 1) + ')'));
     }
     stream.cursor = start + out.length;
     return { bytes: out, eof: stream.cursor >= handle.contentLength };
